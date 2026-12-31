@@ -70,7 +70,7 @@ install_apt() {
     for package in "$@"; do
         current="$package"
         before=$(apt_version "$package")
-        sudo DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Use-Pty=0 install -y "$package"
+        sudo DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Use-Pty=0 --no-remove install -y "$package"
         after=$(apt_version "$package")
         if [[ -z "$before" ]]; then status='Geinstalleerd'
         elif [[ "$before" != "$after" ]]; then status='Bijgewerkt'
@@ -144,7 +144,7 @@ run 'APT-pakketlijsten' sudo apt-get update
 # Desktopprogramma's
 # Vervangt Notepad++ (Geany, Notepad Next), Paint.NET (Pinta), TreeSize (Baobab),
 # mRemoteNG (Remmina), KeePass (KeePassXC), FileZilla, Calibre, Microsoft Office
-# (ONLYOFFICE Desktop), Spotify. Flatpak voor Pinta en Notepad Next (geen native pakket in de standaardbron).
+# (ONLYOFFICE Desktop), Spotify. Flatpak voor Pinta, Notepad Next en Obsidian.
 # =============================================================================
 install_apt_missing ca-certificates
 install_apt curl gnupg git geany baobab remmina keepassxc filezilla calibre flatpak
@@ -159,6 +159,7 @@ run 'Spotify-pakketbron na installatie' spotify_source
 run 'Flathub' sudo flatpak remote-add --system --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
 run 'Pinta' sudo flatpak install --system --or-update --noninteractive -y flathub com.github.PintaProject.Pinta
 run 'Notepad Next' sudo flatpak install --system --or-update --noninteractive -y flathub com.github.dail8859.NotepadNext
+run 'Obsidian' sudo flatpak install --system --or-update --noninteractive -y flathub md.obsidian.Obsidian
 
 # =============================================================================
 # Google Fonts en Cinnamon
@@ -302,18 +303,20 @@ set_vscode_fonts() {
 const fs = require("node:fs");
 const { parse, modify, applyEdits } = require(process.argv[2]);
 const file = process.argv[3];
-let text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "{}\n";
+const original = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "{}\n";
+let text = original;
 const errors = [];
 const settings = parse(text, errors, { allowTrailingComma: true, allowEmptyContent: true });
 if (errors.length || (settings !== undefined && (!settings || Array.isArray(settings) || typeof settings !== "object"))) {
     throw new Error("Ongeldige VS Code-instellingen; bestaande bestand blijft ongewijzigd.");
 }
 for (const key of ["editor.fontFamily", "terminal.integrated.fontFamily"]) {
+    if (settings?.[key] === "'JetBrains Mono', monospace") continue;
     text = applyEdits(text, modify(text, [key], "'JetBrains Mono', monospace", {
         formattingOptions: { tabSize: 4, insertSpaces: true }
     }));
 }
-fs.writeFileSync(file, text);
+if (text !== original) fs.writeFileSync(file, text);
 NODE
 }
 run 'VS Code-lettertype (JetBrains Mono)' set_vscode_fonts
@@ -321,7 +324,8 @@ run 'VS Code-lettertype (JetBrains Mono)' set_vscode_fonts
 for extension in ms-vscode.PowerShell ms-dotnettools.csharp ms-mssql.mssql \
     vscjava.vscode-java-pack eamodio.gitlens esbenp.prettier-vscode \
     johnpapa.angular-essentials nrwl.angular-console openai.chatgpt anthropic.claude-code \
-    ms-dotnettools.dotnet-maui microsoft-aspire.aspire-vscode; do
+    ms-dotnettools.dotnet-maui microsoft-aspire.aspire-vscode \
+    mads-hartmann.bash-ide-vscode; do
     run "VS Code: $extension" code --install-extension "$extension"
 done
 
@@ -367,14 +371,12 @@ fi
 # .NET / EF Core / NSwag
 # SDK 10 en 11; .NET en ASP.NET Core runtimes 8 en 9, rechtstreeks van Microsoft.
 # Vervangt Visual Studio .NET-workloads, EF CLI en NSwag Studio (CLI).
-# Installeer en verifieer eerst de Microsoft-binaries; verwijder pas daarna
-# de Ubuntu SDK's, runtimes en .NET-backports-bron. Geen autoremove.
+# Gebruik de Microsoft-installatie via DOTNET_ROOT en PATH.
 # =============================================================================
 # Systeemafhankelijkheden voor de handmatige .NET-installatie op Ubuntu 26.04.
 dotnet_dependencies=(ca-certificates libbrotli1 libc6 libgcc-s1 libgssapi-krb5-2 libicu78 libssl3t64 libstdc++6 tzdata zlib1g)
-install_apt_missing "${dotnet_dependencies[@]}" software-properties-common
-# Bewaar deze afhankelijkheden bij een latere apt autoremove, ook na de SDK-migratie.
-# apt-mark wijzigt alleen de installatiemarkering; installeert of updatet geen pakketten.
+install_apt_missing "${dotnet_dependencies[@]}"
+# De Microsoft-installer registreert deze afhankelijkheden niet bij APT.
 run '.NET-systeemafhankelijkheden behouden' sudo apt-mark manual "${dotnet_dependencies[@]}"
 export DOTNET_ROOT="$HOME/.dotnet"
 run 'Microsoft .NET-installer' fetch_if_changed https://dot.net/v1/dotnet-install.sh "$cache/dotnet-install.sh"
@@ -401,34 +403,26 @@ verify_microsoft_dotnet() {
 }
 run 'Microsoft SDKs en runtimes controleren' verify_microsoft_dotnet
 
-# Zorg nu al voor de PATH in nieuwe sessies, ook als een latere workload mislukt.
+add_profile_path() {
+    local file="$1" dir="$2" entry
+    entry="case \":\$PATH:\" in *\":$dir:\"*) ;; *) export PATH=\"$dir:\$PATH\";; esac"
+    grep -Fxq "$entry" "$file" 2>/dev/null || printf '\n%s\n' "$entry" >> "$file"
+}
+
+# Vervang alleen de oude PATH-regels van dit script. Een login-shell kan beide
+# bestanden inlezen, dus controleer ook bij het inlezen of de map al in PATH staat.
 for rc in "$HOME/.profile" "$HOME/.bashrc"; do
+    if grep -Fxq 'export PATH="$DOTNET_ROOT:$DOTNET_ROOT/tools:$PATH"' "$rc" 2>/dev/null ||
+        grep -Fxq 'export PATH="/opt/mssql-tools18/bin:$PATH"' "$rc" 2>/dev/null; then
+        sed -i --follow-symlinks \
+            -e '/^export PATH="\$DOTNET_ROOT:\$DOTNET_ROOT\/tools:\$PATH"$/d' \
+            -e '/^export PATH="\/opt\/mssql-tools18\/bin:\$PATH"$/d' "$rc"
+    fi
     line='export DOTNET_ROOT="$HOME/.dotnet"'
     grep -Fxq "$line" "$rc" 2>/dev/null || printf '\n%s\n' "$line" >> "$rc"
-    line='export PATH="$DOTNET_ROOT:$DOTNET_ROOT/tools:$PATH"'
-    grep -Fxq "$line" "$rc" 2>/dev/null || printf '\n%s\n' "$line" >> "$rc"
+    add_profile_path "$rc" '$HOME/.dotnet/tools'
+    add_profile_path "$rc" '$DOTNET_ROOT'
 done
-
-remove_ubuntu_dotnet() {
-    local pattern plan unrelated
-    local -a packages
-    pattern='^(dotnet(:[^ ]+)?$|dotnet-(sdk|runtime|host|hostfxr|targeting-pack|apphost-pack|templates)([-:]|$)|aspnetcore-(runtime|targeting-pack)([-:]|$)|netstandard-targeting-pack([-:]|$))'
-    mapfile -t packages < <(dpkg-query -W -f='${db:Status-Status} ${binary:Package}\n' | awk -v p="$pattern" '$1=="installed" && $2 ~ p {print $2}')
-    if (( ${#packages[@]} )); then
-        # Verwijder uitsluitend .NET-pakketten; stop bij afhankelijke andere apps.
-        plan=$(LC_ALL=C apt-get -s --no-auto-remove remove "${packages[@]}")
-        unrelated=$(awk -v p="$pattern" '$1=="Remv" && $2 !~ p {print $2}' <<< "$plan")
-        if [[ -n "$unrelated" ]]; then
-            printf 'APT wil ook andere pakketten verwijderen; migratie gestopt:\n%s\n' "$unrelated"
-            return 1
-        fi
-        sudo apt-get -o Dpkg::Use-Pty=0 --no-auto-remove remove -y "${packages[@]}"
-    fi
-    if grep -RqsE 'ppa[.]launchpad(content)?[.]net/dotnet/backports/ubuntu' /etc/apt/sources.list /etc/apt/sources.list.d; then
-        sudo add-apt-repository --remove -y ppa:dotnet/backports
-    fi
-}
-run 'Ubuntu .NET-pakketten verwijderen' remove_ubuntu_dotnet
 
 # =============================================================================
 # SQL Server-clienttools (sqlcmd en bcp)
@@ -439,15 +433,14 @@ if [[ -n "$(apt_version packages-microsoft-prod)" ]]; then
     install_apt packages-microsoft-prod
 else
     run 'Microsoft SQL-client pakketbron downloaden' curl -fsSL https://packages.microsoft.com/config/ubuntu/26.04/packages-microsoft-prod.deb -o "$work/packages-microsoft-prod.deb"
-    run 'Microsoft SQL-client pakketbron installeren' sudo DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Use-Pty=0 install -y "$work/packages-microsoft-prod.deb"
+    run 'Microsoft SQL-client pakketbron installeren' sudo DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Use-Pty=0 --no-remove install -y "$work/packages-microsoft-prod.deb"
 fi
 run 'APT-pakketlijsten SQL-client' sudo apt-get update
-run 'sqlcmd en bcp (mssql-tools18)' sudo ACCEPT_EULA=Y DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Use-Pty=0 install -y msodbcsql18 mssql-tools18
+run 'sqlcmd en bcp (mssql-tools18)' sudo ACCEPT_EULA=Y DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Use-Pty=0 --no-remove install -y msodbcsql18 mssql-tools18
 export PATH="/opt/mssql-tools18/bin:$PATH"
 hash -r
 for rc in "$HOME/.profile" "$HOME/.bashrc"; do
-    line='export PATH="/opt/mssql-tools18/bin:$PATH"'
-    grep -Fxq "$line" "$rc" 2>/dev/null || printf '\n%s\n' "$line" >> "$rc"
+    add_profile_path "$rc" /opt/mssql-tools18/bin
 done
 run 'sqlcmd beschikbaar' test -x /opt/mssql-tools18/bin/sqlcmd
 
@@ -463,7 +456,7 @@ dotnet_global() {
     current="$package"
     installed=$(dotnet tool list --global | awk -v p="$package" 'tolower($1)==tolower(p){print $2}')
     latest=$(nuget_latest "$package" "$major")
-    if [[ "$installed" == "$latest" ]]; then
+    if [[ -n "$installed" ]] && dpkg --compare-versions "$installed" ge "$latest"; then
         record "$package" 'Al aanwezig' "$installed"
     else
         dotnet tool update --global "$package" --version "$latest" "$@"
@@ -501,13 +494,20 @@ run 'MAUI Android + Android SDK/JDK .NET 10' maui 10
 run 'MAUI Android + Android SDK/JDK .NET 11' maui 11
 
 # Standaard Java-home voor .NET 10 LTS; project kan de .NET 11 JDK gebruiken.
+current='Java-home voor .NET 10'
 javac=$(find "$HOME/Android/Jdk/net10" -maxdepth 4 -type f -path '*/bin/javac' -print -quit)
+if [[ ! -x "$javac" ]]; then
+    echo 'Geen uitvoerbare javac gevonden in de JDK voor .NET 10.'
+    exit 1
+fi
+current=''
 java_home=$(dirname "$(dirname "$javac")")
 mkdir -p "$HOME/.config/android-dev"
 cat > "$HOME/.config/android-dev/env.sh" <<ENV
 export ANDROID_HOME="$android_sdk"
 export JAVA_HOME="$java_home"
-export PATH="\$JAVA_HOME/bin:\$ANDROID_HOME/platform-tools:\$PATH"
+case ":\$PATH:" in *":\$ANDROID_HOME/platform-tools:"*) ;; *) export PATH="\$ANDROID_HOME/platform-tools:\$PATH";; esac
+case ":\$PATH:" in *":\$JAVA_HOME/bin:"*) ;; *) export PATH="\$JAVA_HOME/bin:\$PATH";; esac
 ENV
 
 # =============================================================================
@@ -518,7 +518,7 @@ dotnet_global Aspire.Cli ''
 current=Aspire.ProjectTemplates
 template_version=$(DOTNET_CLI_UI_LANGUAGE=en-US dotnet new uninstall | awk 'tolower($1)=="aspire.projecttemplates"{found=1; next} found && $1=="Version:"{print $2; found=0}')
 latest_template=$(nuget_latest Aspire.ProjectTemplates)
-if [[ "$template_version" == "$latest_template" ]]; then
+if [[ -n "$template_version" ]] && dpkg --compare-versions "$template_version" ge "$latest_template"; then
     record Aspire.ProjectTemplates 'Al aanwezig' "$template_version"
 else
     dotnet new install "Aspire.ProjectTemplates@$latest_template"
@@ -536,7 +536,10 @@ run 'Docker-groep' sudo usermod -aG docker "$(id -un)"
 # Alleen nieuwe installaties configureren; bestaande databases niet wijzigen.
 # Developer Edition is uitsluitend voor ontwikkeling en testen.
 # =============================================================================
-if sudo test -e /var/opt/mssql/data/master.mdf; then
+# Een bestaande server kan de masterdatabase op een andere locatie hebben.
+if sudo test -e /var/opt/mssql/data/master.mdf ||
+    { sudo test -f /var/opt/mssql/mssql.conf &&
+        sudo grep -Eiq '^[[:space:]]*masterdatafile[[:space:]]*=[[:space:]]*[^[:space:]]' /var/opt/mssql/mssql.conf; }; then
     record mssql-server 'Al aanwezig' "$(apt_version mssql-server)"
     record 'SQL Server-configuratie' 'Overgeslagen' 'Bestaande databases behouden'
 else
@@ -581,10 +584,7 @@ dotnet_global Microsoft.SqlPackage ''
 # PATH voor nieuwe terminalsessies
 # =============================================================================
 for rc in "$HOME/.profile" "$HOME/.bashrc"; do
-    for tool_path in '$HOME/.local/bin' '$HOME/.dotnet/tools'; do
-        line="case \":\$PATH:\" in *\":$tool_path:\"*) ;; *) export PATH=\"$tool_path:\$PATH\";; esac"
-        grep -Fxq "$line" "$rc" 2>/dev/null || printf '\n%s\n' "$line" >> "$rc"
-    done
+    add_profile_path "$rc" '$HOME/.local/bin'
     line='[ ! -r "$HOME/.config/android-dev/env.sh" ] || . "$HOME/.config/android-dev/env.sh"'
     grep -Fxq "$line" "$rc" 2>/dev/null || printf '\n%s\n' "$line" >> "$rc"
 done
