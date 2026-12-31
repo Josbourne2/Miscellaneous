@@ -147,7 +147,7 @@ run 'APT-pakketlijsten' sudo apt-get update
 # (ONLYOFFICE Desktop), Spotify. Flatpak voor Pinta, Notepad Next en Obsidian.
 # =============================================================================
 install_apt_missing ca-certificates
-install_apt curl gnupg git geany baobab remmina keepassxc filezilla calibre flatpak
+install_apt curl gnupg git gh geany baobab remmina keepassxc filezilla calibre flatpak
 run 'ONLYOFFICE-pakketbron' repo https://download.onlyoffice.com/repo/debian \
     https://download.onlyoffice.com/GPG-KEY-ONLYOFFICE /usr/share/keyrings/onlyoffice-devpc.gpg \
     /etc/apt/sources.list.d/onlyoffice-devpc.list \
