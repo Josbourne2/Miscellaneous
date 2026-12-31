@@ -144,16 +144,32 @@ run 'APT-pakketlijsten' sudo apt-get update
 # Desktopprogramma's
 # Vervangt Notepad++ (Geany, Notepad Next), Paint.NET (Pinta), TreeSize (Baobab),
 # mRemoteNG (Remmina), KeePass (KeePassXC), FileZilla, Calibre, Microsoft Office
-# (ONLYOFFICE Desktop), Spotify. Flatpak voor Pinta, Notepad Next en Obsidian.
+# (ONLYOFFICE Desktop), Spotify en Signal. Flatpak voor Pinta, Notepad Next en Obsidian.
 # =============================================================================
 install_apt_missing ca-certificates
 install_apt curl gnupg git gh geany baobab remmina keepassxc filezilla calibre flatpak
+signal_source() {
+    local key=/usr/share/keyrings/signal-desktop-keyring.gpg
+    local source=/etc/apt/sources.list.d/signal-desktop.sources
+    if [[ ! -s "$key" ]]; then
+        curl -fsSL https://updates.signal.org/desktop/apt/keys.asc |
+            gpg --dearmor > "$work/signal-desktop-keyring.gpg"
+        sudo install -m 0644 "$work/signal-desktop-keyring.gpg" "$key"
+    fi
+    if ! grep -RqsF https://updates.signal.org/desktop/apt /etc/apt/sources.list /etc/apt/sources.list.d; then
+        curl -fsSL https://updates.signal.org/static/desktop/apt/signal-desktop.sources \
+            -o "$work/signal-desktop.sources"
+        sudo install -m 0644 "$work/signal-desktop.sources" "$source"
+    fi
+}
+run 'Signal-pakketbron' signal_source
 run 'ONLYOFFICE-pakketbron' repo https://download.onlyoffice.com/repo/debian \
     https://download.onlyoffice.com/GPG-KEY-ONLYOFFICE /usr/share/keyrings/onlyoffice-devpc.gpg \
     /etc/apt/sources.list.d/onlyoffice-devpc.list \
     'deb [arch=amd64 signed-by=/usr/share/keyrings/onlyoffice-devpc.gpg] https://download.onlyoffice.com/repo/debian squeeze main'
-run 'APT-pakketlijsten ONLYOFFICE' sudo apt-get update
+run 'APT-pakketlijsten Signal en ONLYOFFICE' sudo apt-get update
 install_apt onlyoffice-desktopeditors
+install_apt signal-desktop
 install_apt spotify-client
 run 'Spotify-pakketbron na installatie' spotify_source
 run 'Flathub' sudo flatpak remote-add --system --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
